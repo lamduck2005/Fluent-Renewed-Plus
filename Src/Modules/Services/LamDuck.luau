@@ -168,9 +168,6 @@ local function buildHostList(baseUrl: any): { string }
 		for _, value in ipairs(baseUrl) do
 			addHost(value)
 		end
-		if #hosts > 0 then
-			addHost(DEFAULT_HOST)
-		end
 	else
 		addHost(baseUrl)
 	end
@@ -195,8 +192,21 @@ local function isHealthy(host: string): boolean
 		end)
 
 		if ok and response ~= nil then
-			local body = if type(response) == "table" then response.Body else response
-			if type(body) == "string" and body ~= "" then
+			local statusOk = true
+			local body
+			if type(response) == "table" then
+				if response.Success == false then
+					statusOk = false
+				end
+				if response.StatusCode ~= nil and response.StatusCode ~= 200 then
+					statusOk = false
+				end
+				body = response.Body
+			else
+				body = response
+			end
+
+			if statusOk and type(body) == "string" and body ~= "" then
 				local decodeOk, data = pcall(function()
 					return HttpService:JSONDecode(body)
 				end)
@@ -247,9 +257,15 @@ function LamDuck.New(baseUrl: any, verifySecret: string?)
 		if secret == "" then
 			return false, MISSING_SECRET
 		end
-		local url = getHost() .. "/getkey?hwid=" .. HttpService:UrlEncode(hwid)
+		local host = getHost()
+		local url = host .. "/getkey?hwid=" .. HttpService:UrlEncode(hwid)
+		local copied = false
 		if fSetClipboard then
-			fSetClipboard(url)
+			local ok = pcall(fSetClipboard, url)
+			copied = ok
+		end
+		if not copied then
+			return false, "Clipboard unavailable. Open manually: " .. host .. "/getkey"
 		end
 		return true, url
 	end
