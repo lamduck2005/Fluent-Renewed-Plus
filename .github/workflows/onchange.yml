@@ -19,6 +19,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: deploy-builds
+  cancel-in-progress: false
+
 jobs:
   build-script:
     name: Bundle and Upload Fluent Renewed
@@ -72,6 +76,10 @@ jobs:
           cp ../Distribution/Fluent.luau .
           cp ../Distribution/Fluent.rbxm .
           git add Fluent.luau Fluent.rbxm
+          if git diff --cached --quiet; then
+            echo "No build changes to deploy"
+            exit 0
+          fi
           git commit -m "Build: ${{ github.sha }}"
           git push origin builds
 
