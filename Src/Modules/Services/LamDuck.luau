@@ -18,6 +18,11 @@ local fHmac = (crypt and crypt.custom_hmac)
 local MISSING_SECRET = "LamDuck Error: Missing VerifySecret in KeySystem configuration."
 local SIGNATURE_FAILED = "Signature verification failed (invalid VerifySecret or tampered response)."
 
+local DEFAULT_HOST = "https://lamduck.vercel.app"
+local HEALTH_CACHE_TTL = 300
+local HEALTH_CHECK_TIMEOUT = 3
+local healthCache = {}
+
 local SHA256_K = {
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
 	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -140,12 +145,101 @@ local function trim(value: string): string
 	return (value:gsub("^%s*(.-)%s*$", "%1"))
 end
 
+local function normalizeHost(value: any): string
+	return (trim(tostring(value or "")):gsub("/+$", ""))
+end
+
+local function buildHostList(baseUrl: any): { string }
+	local hosts = {}
+	local function addHost(value: any)
+		local host = normalizeHost(value)
+		if host == "" then
+			return
+		end
+		for _, existing in ipairs(hosts) do
+			if existing == host then
+				return
+			end
+		end
+		table.insert(hosts, host)
+	end
+
+	if type(baseUrl) == "table" then
+		for _, value in ipairs(baseUrl) do
+			addHost(value)
+		end
+		if #hosts > 0 then
+			addHost(DEFAULT_HOST)
+		end
+	else
+		addHost(baseUrl)
+	end
+
+	return hosts
+end
+
+local function isHealthy(host: string): boolean
+	local cached = healthCache[host]
+	if cached and (os.time() - cached.at) < HEALTH_CACHE_TTL then
+		return cached.ok
+	end
+
+	local healthy = false
+	local done = false
+	task.spawn(function()
+		local ok, response = pcall(function()
+			if fRequest then
+				return fRequest({ Url = host .. "/api/health", Method = "GET" })
+			end
+			return game:HttpGet(host .. "/api/health")
+		end)
+
+		if ok and response ~= nil then
+			local body = if type(response) == "table" then response.Body else response
+			if type(body) == "string" and body ~= "" then
+				local decodeOk, data = pcall(function()
+					return HttpService:JSONDecode(body)
+				end)
+				healthy = decodeOk and type(data) == "table" and data.mongo == "ok" and data.redis == "ok"
+			end
+		end
+		done = true
+	end)
+
+	local deadline = os.clock() + HEALTH_CHECK_TIMEOUT
+	while not done and os.clock() < deadline do
+		task.wait(0.05)
+	end
+
+	local result = done and healthy
+	healthCache[host] = { ok = result, at = os.time() }
+	return result
+end
+
+local function resolveHost(hosts: { string }): string
+	if #hosts <= 1 then
+		return hosts[1] or DEFAULT_HOST
+	end
+	for index, host in ipairs(hosts) do
+		if index == #hosts or isHealthy(host) then
+			return host
+		end
+	end
+	return hosts[#hosts]
+end
+
 local LamDuck = {}
 local requestSending = false
 
-function LamDuck.New(baseUrl: string?, verifySecret: string?)
-	local host = if baseUrl and tostring(baseUrl) ~= "" then tostring(baseUrl) else "https://lamduck.vercel.app"
-	host = trim(host):gsub("/+$", "")
+function LamDuck.New(baseUrl: any, verifySecret: string?)
+	local hosts = buildHostList(baseUrl)
+	local resolvedHost = nil
+	local function getHost(): string
+		if not resolvedHost then
+			resolvedHost = resolveHost(hosts)
+		end
+		return resolvedHost
+	end
 	local secret = trim(tostring(verifySecret or ""))
 	local hwid = trim(tostring(HwidGetter() or ""))
 
@@ -153,7 +247,7 @@ function LamDuck.New(baseUrl: string?, verifySecret: string?)
 		if secret == "" then
 			return false, MISSING_SECRET
 		end
-		local url = host .. "/getkey?hwid=" .. HttpService:UrlEncode(hwid)
+		local url = getHost() .. "/getkey?hwid=" .. HttpService:UrlEncode(hwid)
 		if fSetClipboard then
 			fSetClipboard(url)
 		end
@@ -174,7 +268,7 @@ function LamDuck.New(baseUrl: string?, verifySecret: string?)
 		local success, response = pcall(function()
 			if fRequest then
 				return fRequest({
-					Url = host .. "/api/verify",
+					Url = getHost() .. "/api/verify",
 					Method = "POST",
 					Headers = { ["Content-Type"] = "application/json" },
 					Body = HttpService:JSONEncode({
@@ -184,7 +278,7 @@ function LamDuck.New(baseUrl: string?, verifySecret: string?)
 				})
 			end
 
-			local url = host .. "/api/verify?hwid=" .. HttpService:UrlEncode(hwid)
+			local url = getHost() .. "/api/verify?hwid=" .. HttpService:UrlEncode(hwid)
 			if #normalizedKey > 0 then
 				url ..= "&key=" .. HttpService:UrlEncode(normalizedKey)
 			end
